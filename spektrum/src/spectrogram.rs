@@ -879,20 +879,35 @@ impl shader::Primitive for MultiSpectrogramPrimitive {
         _bounds: &Rectangle,
         _viewport: &shader::Viewport,
     ) {
-        while pipeline.sources.len() < self.sources.len() {
-            let mut new_gpu = create_source_gpu(
-                device,
-                &pipeline.bind_group_layout,
-                &pipeline.sampler,
-            );
-            if let Some(max_wr) = pipeline.sources.iter().map(|g| g.write_row).max() {
-                new_gpu.write_row = max_wr;
+        // Match GPU slots to sources by the identity of their `pending_spectra` buffer, not by
+        // position: a profile/source switch replaces a `SourceSlot` (and its Arc) in place, and
+        // `RemoveSource` can drop a non-last index. Matching by position in either case would
+        // hand a slot's write_row/texture to a logically unrelated source.
+        let mut old_sources: Vec<Option<SourceGpuState>> =
+            std::mem::take(&mut pipeline.sources).into_iter().map(Some).collect();
+        let mut reconciled: Vec<SourceGpuState> = Vec::with_capacity(self.sources.len());
+        for src in &self.sources {
+            let ptr = Arc::as_ptr(&src.pending_spectra) as usize;
+            let existing = old_sources
+                .iter_mut()
+                .find(|slot| slot.as_ref().is_some_and(|g| g.spectra_ptr == ptr));
+            if let Some(slot) = existing {
+                reconciled.push(slot.take().unwrap());
+            } else {
+                let mut new_gpu = create_source_gpu(device, &pipeline.bind_group_layout, &pipeline.sampler);
+                let max_wr = reconciled
+                    .iter()
+                    .map(|g| g.write_row)
+                    .chain(old_sources.iter().flatten().map(|g| g.write_row))
+                    .max();
+                if let Some(max_wr) = max_wr {
+                    new_gpu.write_row = max_wr;
+                }
+                new_gpu.spectra_ptr = ptr;
+                reconciled.push(new_gpu);
             }
-            pipeline.sources.push(new_gpu);
         }
-        while pipeline.sources.len() > self.sources.len() {
-            pipeline.sources.pop();
-        }
+        pipeline.sources = reconciled;
 
         let mode = if self.dev.scroll_right_to_left { 0u32 } else { 1 };
         let prepare_start = Instant::now();
@@ -955,12 +970,7 @@ impl shader::Primitive for MultiSpectrogramPrimitive {
 
             let cur_w = gpu.texture.size().width;
             let cur_h = gpu.texture.size().height;
-            let new_ptr = Arc::as_ptr(&src.pending_spectra) as usize;
-            let spectra_changed = gpu.spectra_ptr != new_ptr;
-            if spectra_changed {
-                gpu.spectra_ptr = new_ptr;
-            }
-            if cur_w != w || cur_h != h || spectra_changed {
+            if cur_w != w || cur_h != h {
                 let new_texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("vividspektrum-spectrum-multi"),
                     size: wgpu::Extent3d {

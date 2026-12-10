@@ -1,5 +1,12 @@
 # AGENTS.md — vividspektrum codebase overview
 
+## Agent journal
+
+Before starting work, read `AGENT_JOURNAL.md` (repo root) for recent findings,
+open bugs, and a TODO backlog of structural issues handed off from past
+sessions. After meaningful work, append a compact entry there (format at the
+top of the file). Append-only, newest entries at the bottom.
+
 ## What is this?
 
 A **spectrogram visualizer** in Rust. Generates high-resolution spectrograms from audio — both offline (PNG from files) and live (PipeWire capture → GPU-rendered window on Linux/Wayland).
