@@ -9,6 +9,10 @@ pub const SOCKET_PATH: &str = "/tmp/vividspektrum.sock";
 pub fn spawn_ipc_server() -> mpsc::Receiver<SettingsMessage> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        if UnixStream::connect(SOCKET_PATH).is_ok() {
+            eprintln!("[ipc] {SOCKET_PATH} is already owned by another instance; IPC disabled");
+            return;
+        }
         let _ = std::fs::remove_file(SOCKET_PATH);
         let listener = match UnixListener::bind(SOCKET_PATH) {
             Ok(l) => l,
@@ -316,7 +320,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     let p = 2.0 * l - q;
     let h_norm = if h < 0.0 { h + 360.0 } else { h } / 360.0;
     let hue_to_rgb = |t: f32| {
-        let t = t.clamp(0.0, 1.0);
+        let t = t.rem_euclid(1.0);
         if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t }
         else if t < 0.5 { q }
         else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 }

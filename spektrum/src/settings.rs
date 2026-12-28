@@ -229,6 +229,17 @@ pub enum SettingsMessage {
     SetAdditiveBlend(bool),
 }
 
+#[derive(Debug, Clone)]
+pub struct SourceSettings {
+    pub label: String,
+    pub selection: String,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub opacity: f32,
+    pub gamma: f32,
+    pub colormap: String,
+}
+
 pub struct SettingsState {
     pub open: bool,
     pub contrast: f32,
@@ -242,13 +253,7 @@ pub struct SettingsState {
     pub semitone_shift: i32,
     pub source: String,
     pub active_source: usize,
-    pub source_labels: Vec<String>,
-    pub source_selections: Vec<String>,
-    pub source_contrasts: Vec<f32>,
-    pub source_saturations: Vec<f32>,
-    pub source_opacities: Vec<f32>,
-    pub source_gammas: Vec<f32>,
-    pub source_colormaps: Vec<String>,
+    pub sources: Vec<SourceSettings>,
     pub width: f32,
     pub advanced: SpectrumConfig,
     pub history: f32,
@@ -287,13 +292,15 @@ impl SettingsState {
             semitone_shift: 0,
             source: source.into(),
             active_source: 0,
-            source_labels: vec!["Source 1".to_string()],
-            source_selections: vec![String::new()],
-            source_contrasts: vec![contrast],
-            source_saturations: vec![saturation],
-            source_opacities: vec![1.0],
-            source_gammas: vec![spectrum.amplitude_gamma],
-            source_colormaps: vec![colormap_str],
+            sources: vec![SourceSettings {
+                label: "Source 1".to_string(),
+                selection: String::new(),
+                contrast,
+                saturation,
+                opacity: 1.0,
+                gamma: spectrum.amplitude_gamma,
+                colormap: colormap_str,
+            }],
             width: 280.0,
             advanced: spectrum.clone(),
             history,
@@ -570,7 +577,8 @@ impl SettingsState {
 
     fn source_list_view<'a>(&'a self, colormaps: &'a [String], sources: &'a [String]) -> Element<'a, SettingsMessage> {
         let mut list = column![].spacing(8);
-        for (i, label) in self.source_labels.iter().enumerate() {
+        for (i, src) in self.sources.iter().enumerate() {
+            let label = &src.label;
             let is_active = i == self.active_source;
             let label_text: Element<'a, SettingsMessage> = if is_active {
                 text(format!("▶ {label}")).size(13).into()
@@ -582,17 +590,17 @@ impl SettingsState {
             } else {
                 button(label_text).on_press(SettingsMessage::SelectSource(i))
             };
-            let remove_btn = if self.source_labels.len() > 1 {
+            let remove_btn = if self.sources.len() > 1 {
                 button("✕").on_press(SettingsMessage::RemoveSource(i))
             } else {
                 button("✕")
             };
-            let cm = self.source_colormaps.get(i).cloned().unwrap_or_else(|| "magma".to_string());
-            let contrast = *self.source_contrasts.get(i).unwrap_or(&1.0);
-            let saturation = *self.source_saturations.get(i).unwrap_or(&1.0);
-            let opacity = *self.source_opacities.get(i).unwrap_or(&1.0);
-            let gamma = *self.source_gammas.get(i).unwrap_or(&0.5);
-            let audio_sel = self.source_selections.get(i).cloned().unwrap_or_default();
+            let cm = src.colormap.clone();
+            let contrast = src.contrast;
+            let saturation = src.saturation;
+            let opacity = src.opacity;
+            let gamma = src.gamma;
+            let audio_sel = src.selection.clone();
             let source_block = column![
                 row![select_btn, Space::new().width(Length::Fill), remove_btn]
                     .spacing(6)

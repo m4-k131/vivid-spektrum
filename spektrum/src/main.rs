@@ -1,6 +1,8 @@
 use anyhow::Result;
 use clap::Parser;
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod app;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]

@@ -11,17 +11,18 @@ pub enum DspCommand {
     SetPaused(bool),
 }
 
+pub type RetargetFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub struct SourceSlot {
     pub id: usize,
     pub label: String,
     pub target: String,
     pub pending_spectra: Arc<Mutex<VecDeque<Vec<f32>>>>,
     pub restart_tx: mpsc::Sender<DspCommand>,
-    pub capture_tx: Option<mpsc::Sender<String>>,
+    pub retarget: RetargetFn,
     pub prog: SpectrogramProgram,
     pub opacity: f32,
     pub colormap_name: String,
-    pub capture_name: String,
     pub amplitude_gamma: f32,
 }
 
@@ -43,9 +44,7 @@ impl SourceSlot {
     }
 
     pub fn set_target(&self, target: &str) {
-        if let Some(tx) = &self.capture_tx {
-            tx.send(target.to_string()).ok();
-        }
+        (self.retarget)(target).ok();
     }
 
     pub fn update_colormap(&mut self, lut: Arc<Vec<[u8; 4]>>, name: &str) {

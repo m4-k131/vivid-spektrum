@@ -25,17 +25,22 @@ vivid-spektrum/                 # workspace root (Cargo.toml with [workspace])
 │       ├── render.rs        # samples_to_spectrogram (parallel), render_spectrogram_png (CPU viridis)
 │       ├── profiles.rs      # builtin_profile(), load_profile() — TOML config + named presets
 │       ├── error.rs         # CoreError enum
-│       ├── ring.rs          # SampleRing (lock-free SPSC ring buffer)
-│       ├── pipewire.rs      # #[cfg(linux)] PipeWire capture → SampleRing
+│       ├── ring.rs          # sample_ring_pair (lock-free SPSC ring: producer/consumer)
+│       ├── pipewire.rs      # #[cfg(linux)] PipeWire capture → SampleRingProducer
 │       └── lib.rs           # re-exports
 ├── spektrum/                     # application crate
 │   └── src/
 │       ├── main.rs          # CLI entry point (Args with --profile/--config/overrides)
-│       ├── linux.rs         # #[cfg(linux)] Iced + WGPU live spectrogram window
+│       ├── app.rs           # #[cfg(linux|windows)] shared App/Message/update/view + Platform trait
+│       ├── linux.rs         # #[cfg(linux)] PipeWire Platform impl, IPC subscription, run()
+│       ├── windows.rs       # #[cfg(windows)] cpal Platform impl, run()
+│       ├── settings.rs      # Settings overlay panel UI (SettingsState, SourceSettings, DspSlider)
+│       ├── source.rs        # SourceSlot (one capture+DSP+render lane) + spawn_dsp_thread
+│       ├── ipc.rs           # #[cfg(linux)] Unix-socket IPC control server
 │       ├── spectrogram.rs   # GPU shader (WGSL) for realtime spectrogram display
-│       ├── lib.rs           # #[cfg(linux)] modules: dev, spectrogram
+│       ├── lib.rs           # modules shared with dev binaries: dev, settings, source, spectrogram, ipc
 │       └── bin/
-│           ├── audio_to_png.rs  # Offline: audio file → spectrogram PNG (cross-platform)
+│           ├── kde_overlay.rs   # #[cfg(linux)] layer-shell desktop widget variant
 │           └── sine_preview.rs  # #[cfg(linux)] sine generator → live spectrogram window
 ├── example_profile.toml     # Reference TOML config
 ├── BUILD.md                 # Linux build instructions (system deps)
@@ -64,7 +69,7 @@ audio file (mp3/wav/flac/…)
 
 ```
 PipeWire capture thread
-  → SampleRing (lock-free ring buffer)
+  → sample_ring_pair producer (lock-free ring buffer)
   → DSP thread: SpectrumProcessor::push_samples() → Vec<Vec<f32>>
   → Arc<Mutex<VecDeque<Vec<f32>>>> pending_spectra
   → Iced/WGPU render loop (16ms tick)
@@ -85,7 +90,7 @@ PipeWire capture thread
 | `SpectrogramImageConfig` | core | SpectrumConfig + image dimensions + scroll direction |
 | `Profile` | core | TOML-deserializable: spectrum + optional image section |
 | `SpectrogramProgram` | app | GPU shader state (pending_spectra queue, bins, history, dev config) |
-| `SampleRing` | core | Lock-free ring buffer for PipeWire → DSP thread |
+| `sample_ring_pair` | core | Lock-free ring buffer pair (producer → consumer) for capture → DSP thread |
 
 ---
 

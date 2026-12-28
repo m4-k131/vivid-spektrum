@@ -63,63 +63,9 @@ Entry format:
 
 ---
 
-## TODO backlog — handed off, not started
+## TODO backlog
 
-These are design-level issues found during the 2026-12-10 review, not bugs
-in the sense of "wrong output right now" (except where noted). Pick one,
-read the referenced code, and append a journal entry when you start/finish.
-
-### 1. (high) `linux.rs` / `windows.rs` are near-duplicate App implementations
-- **Where**: `spektrum/src/linux.rs` (~1350 lines) and `spektrum/src/windows.rs`
-  (~1060 lines). `apply_profile`, `create_source_slot`, the whole `update()`
-  match arms, `restart_dsp`, `sync_active_source_settings`, etc. are
-  substantially copy-pasted between the two platform files.
-- **Why it matters**: every bug living in this layer (like the one fixed
-  above) has to be hunted down and fixed twice, and the two copies will keep
-  drifting — a fix applied to one can silently not exist on the other
-  platform. This is the single biggest maintainability risk in the app
-  crate.
-- **Suggested approach**: extract a platform-agnostic module (e.g. `app.rs`)
-  owning `App`, `Message`, `update()`, and all `apply_*`/`sync_*` helpers,
-  parameterized by a small trait for the few genuinely platform-specific
-  operations (spawn capture / move capture to a target — pipewire on Linux,
-  cpal on Windows; window creation — `iced_layershell` vs plain `iced`).
-  `linux.rs`/`windows.rs` should shrink to just that trait impl + `main()`
-  wiring.
-
-### 2. (high) Parallel per-source `Vec<T>` fields in `SettingsState`
-- **Where**: `spektrum/src/settings.rs:245-251` — `SettingsState` has
-  `source_labels`, `source_selections`, `source_contrasts`,
-  `source_saturations`, `source_opacities`, `source_gammas`,
-  `source_colormaps`: 7 separate `Vec`s, all indexed by source id and kept
-  in sync by hand (manual `.resize()` / `.insert()` / `.remove()` at ~140
-  call sites total across `linux.rs`, `windows.rs`, `settings.rs`).
-- **Why it matters**: this is the same positional-correspondence bug class
-  just fixed in `spectrogram.rs` (item 1 in the entry above), just one layer
-  up — `AddSource`/`RemoveSource` have to touch all 7 Vecs in lockstep, and
-  it is easy to add an 8th per-source setting later and forget one of them,
-  or to get an index wrong on removal.
-- **Suggested approach**: introduce `struct SourceSettings { label,
-  selection, contrast, saturation, opacity, gamma, colormap }` and replace
-  the 7 Vecs with one `Vec<SourceSettings>`. Collapse the per-field
-  accessor code at each call site accordingly.
-
-### 3. (medium) Duplicate capture functions + vestigial `SampleRing` mutex path
-- **Where**: `spektrum-core/src/pipewire.rs` — `run_capture` (line 203) and
-  `run_capture_lockfree` (line 113) are ~90-line near-duplicates. `run_capture`
-  and the mutex-based `SampleRing` (`spektrum-core/src/ring.rs:61`) are now
-  only reachable from `spektrum/src/bin/kde_overlay.rs` — a binary earlier
-  journal history (see git log `44c96bf`) says was dropped from the release
-  workflow, but it still compiles today via Cargo's automatic
-  `src/bin/*.rs` binary discovery (no `[[bin]]` entry excludes it).
-- **Why it matters**: dead-ish weight and a second code path that can bit-rot
-  without anyone noticing (it doesn't ship, so nobody will see it break).
-- **Suggested approach**: decide if `kde_overlay` is still wanted. If not,
-  delete it along with `run_capture` and the mutex `SampleRing` (keep only
-  `SampleRingProducer`/`SampleRingConsumer`, the lock-free path everything
-  else uses). If it is wanted, at least dedupe the two capture functions.
-
-### 4. (low) Audio routing shells out to `pactl` and scrapes its text output
+### (low) Audio routing shells out to `pactl` and scrapes its text output
 - **Where**: `spektrum-core/src/pipewire.rs` — `pulse_sources`,
   `default_pulse_source`, `default_pulse_output_monitor`,
   `move_capture_to_pulse_source`. The last one in particular greps
@@ -132,23 +78,64 @@ read the referenced code, and append a journal entry when you start/finish.
   silently failing, this is the first place to look; consider using the
   `pipewire` crate (already a dependency) directly instead of shelling out.
 
-### 5. (low) Fixed IPC socket path is stealable by a second instance
-- **Where**: `spektrum/src/ipc.rs:7` — `SOCKET_PATH = "/tmp/vividspektrum.sock"`.
-  `spawn_ipc_server` unconditionally `remove_file`s then `bind`s on startup,
-  with no instance-uniqueness check.
-- **Why it matters**: running two `vividspektrum` instances at once (e.g. for
-  two monitors) means the second one silently deletes and rebinds the
-  first's control socket — external IPC tooling now talks to the wrong
-  process with no warning from either side.
-- **Suggested approach**: suffix the path with the PID, or probe-connect to
-  the existing socket before removing it and warn/skip binding if another
-  instance already owns it.
+The rest of the 2026-12-10 backlog (linux/windows App dedup, parallel
+per-source Vecs, duplicate capture paths, IPC socket stealing,
+hsl_to_rgb wrap) was completed 2026-12-28 — see entry below.
 
-### 6. (low) `hsl_to_rgb` hue wraparound bug (cosmetic, IPC-only)
-- **Where**: `spektrum/src/ipc.rs:311` — `hsl_to_rgb`'s inner `hue_to_rgb`
-  closure clamps `t` to `[0,1]` instead of wrapping it modulo 1 before
-  checking the 1/6, 1/2, 2/3 breakpoints.
-- **Why it matters**: only reachable via the IPC `colormap-stops`/
-  `colormap-save` commands with `light-contrast`/`chroma-scale` adjustments;
-  skews the result for stops with hue near the 0°/360° wrap (reds/magentas).
-- **Suggested approach**: replace the clamp with `t.rem_euclid(1.0)`.
+---
+
+## 2026-12-28 · devin · backlog pass: platform dedup, per-source state, capture/IPC fixes
+
+- task: worked the 2026-12-10 TODO backlog; items 1, 2, 3, 5, 6 done.
+- did:
+  - **linux/windows dedup (#1)**: new `spektrum/src/app.rs` (binary module
+    next to `linux.rs`/`windows.rs`) owns `App<P: Platform>`, `Message`,
+    `update`/`view`/`subscription`, `bootstrap`, `create_source_slot` and
+    every `apply_*`/`sync_*` helper. `linux.rs` (~1350 → ~135 lines) and
+    `windows.rs` (~1060 → ~80 lines) are now just a `Platform` impl +
+    `run()`. `Platform` covers: `audio_sources()`, `default_output_target`
+    /`default_input_target`, `source_label`, `spawn_capture`,
+    `RETARGET_AFTER_SPAWN`, `ipc_receiver`, `extra_subscription`.
+    `SourceSlot.capture_tx`/`capture_name` are gone — replaced by a
+    `retarget: Arc<dyn Fn(&str) -> Result<(),String>>` closure
+    (`RetargetFn`) so moving a capture is backend-agnostic.
+  - **#2**: the 7 parallel `source_*` Vecs in `SettingsState` are now one
+    `sources: Vec<SourceSettings>`; per-field resize/insert/remove
+    bookkeeping at ~10 sites became single-vec ops plus a
+    `sync_source_settings` helper in `app.rs`.
+  - **#3**: `kde_overlay` is still a documented binary (README) — kept it,
+    ported to `sample_ring_pair` + `pipewire::spawn_capture`. Mutex
+    `SampleRing` deleted entirely; `cpal.rs` also moved to the lock-free
+    producer (wrapped in `Arc<Mutex<>>` so it survives stream rebuilds on
+    retarget). `spawn_capture_lockfree` renamed to `spawn_capture` (only
+    path left); ring tests rewritten against the pair.
+  - **#5**: `spawn_ipc_server` probe-connects to the socket before
+    `remove_file`+`bind`; a second instance warns (`already owned by
+    another instance; IPC disabled`) instead of stealing it. Verified live
+    with two concurrent instances.
+  - **#6**: `hsl_to_rgb` hue wrap is `t.rem_euclid(1.0)` instead of clamp.
+- drift bugs fixed by unification (windows copy had fallen behind):
+  - windows `apply_profile` did not re-apply CLI spectrum overrides and
+    kept the old `dev.scroll_right_to_left` on profile switch;
+  - windows `apply_advanced` never recomputed overlay lines after
+    f-min/f-max/freq-scale changes;
+  - windows `Delete*` failures were silent (no eprintln/error_msg);
+  - windows gains session autosave/restore (`config_dirty` + tick save,
+    `initial_profile` session restore) — it was linux-only before;
+  - linux bug in `current_profile`: per-source `sources[].source` looked
+    up `source_targets` by *target* value among *label* keys, so
+    multi-source saves always wrote `source: None`. Now stores
+    `Some(s.target.clone())`.
+- windows behavior changes to be aware of: empty/new-source capture
+  target now opens the default output instead of failing a name lookup;
+  `settings.dsp_settings` starts at "default".
+- verification: `cargo check`/`clippy` clean on linux **and**
+  `--target x86_64-pc-windows-gnu` (warning count identical to baseline:
+  11, all pre-existing); `cargo test --workspace` 77 passed (was 78 — one
+  mutex-`SampleRing` test removed with the type). Smoke test on Hyprland:
+  app starts, restores session, binds IPC, renders 8s no error.
+- status: done — backlog now only holds the pactl-scraping item above.
+- next: windows side compiles under `x86_64-pc-windows-gnu` but the
+  merged path was never *run* on Windows — first real windows build will
+  surface any runtime quirks. `Platform` is the seam for a future
+  macOS/other backend.
