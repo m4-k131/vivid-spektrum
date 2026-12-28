@@ -65,22 +65,9 @@ Entry format:
 
 ## TODO backlog
 
-### (low) Audio routing shells out to `pactl` and scrapes its text output
-- **Where**: `spektrum-core/src/pipewire.rs` — `pulse_sources`,
-  `default_pulse_source`, `default_pulse_output_monitor`,
-  `move_capture_to_pulse_source`. The last one in particular greps
-  `pactl list source-outputs` output for an exact
-  `application.name = "..."` substring to find the stream to move.
-- **Why it matters**: works today, but is fragile to `pactl` output-format
-  or locale changes; no compile-time or test-time signal if it silently
-  breaks.
-- **Suggested approach**: not urgent. If source switching ever starts
-  silently failing, this is the first place to look; consider using the
-  `pipewire` crate (already a dependency) directly instead of shelling out.
-
-The rest of the 2026-12-10 backlog (linux/windows App dedup, parallel
+The 2026-12-10 backlog is fully cleared (platform dedup, parallel
 per-source Vecs, duplicate capture paths, IPC socket stealing,
-hsl_to_rgb wrap) was completed 2026-12-28 — see entry below.
+hsl_to_rgb wrap, pactl scraping) — see entries below.
 
 ---
 
@@ -139,3 +126,42 @@ hsl_to_rgb wrap) was completed 2026-12-28 — see entry below.
   merged path was never *run* on Windows — first real windows build will
   surface any runtime quirks. `Platform` is the seam for a future
   macOS/other backend.
+
+## 2026-12-28 · devin · pactl scraping → native PipeWire registry/metadata
+
+- task: last backlog item — replace `pactl` subprocess + text scraping in
+  `spektrum-core/src/pipewire.rs` with the `pipewire` crate.
+- did:
+  - new `PwClient` helper: short-lived MainLoop/Context/Core, collects
+    registry globals via listener, bounded `loop_.iterate()` roundtrip
+    driven by `core.sync(0)` + `done` seq match (3s timeout). NOTE: the
+    `done` event reports the server-assigned seq *returned* by
+    `core.sync()`, not the seq argument you pass in — first attempt
+    compared against the tag and timed out.
+  - `pulse_sources()`: enumerate nodes — `Audio/Source`,
+    `Audio/Source/Virtual`, `Audio/Duplex` → `node.name`, plus
+    `Audio/Sink`/`Audio/Duplex` → `name.monitor` (monitors are not real
+    registry nodes; the `.monitor` names are a pulse-layer convention).
+    Output verified byte-identical to `pactl list short sources`.
+  - `default_pulse_source()`/`default_pulse_output_monitor()`: bind the
+    `metadata.name = "default"` metadata proxy, read
+    `default.audio.source`/`default.audio.sink` (`{"name": "..."}` JSON),
+    sink gets `.monitor` appended — identical to `pactl get-default-*`.
+  - `move_capture_to_pulse_source()`: find our `Stream/Input/Audio` node
+    by `application.name`, resolve target node by `node.name` (strip
+    `.monitor` → the sink node, like pipewire-pulse's `find_device`),
+    then write `target.object` = `Spa:Id` serial + `target.node` =
+    `Spa:Id` id on subject=stream-id in `default` metadata — exactly
+    what pipewire-pulse's `do_move_stream` (pulse-server.c) and
+    pwvucontrol do. WirePlumber relinks.
+- verified live: spawn capture → links on node 58 (input);
+  `move_capture_to_pulse_source("<sink>.monitor")` → all 8 links rebuilt
+  on node 44 (monitor ports). End-to-end through the app: IPC `source`
+  command moved the stream monitor→input→monitor. Ignored integration
+  test kept at `spektrum-core/tests/pw_queries.rs` (needs live daemon;
+  `--ignored`).
+- status: done — the 2026-12-10 TODO backlog is now fully cleared.
+- next: nothing open. Behavior note: retarget now requires a session
+  manager providing `default` metadata (WirePlumber/pipewire-pulse
+  setups — same requirement `pactl` had); without one the calls return
+  errors/`None` instead of scraping garbage.

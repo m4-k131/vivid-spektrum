@@ -55,7 +55,7 @@ echo "colormap inferno" | nc -U /tmp/vividspektrum.sock
 
 | Command | Example | Description |
 |---------|---------|-------------|
-| `source <label>` | `source Output 1 · alsa_output.pci-...` | Set audio source for the active source slot. Use the label as shown in the UI. Run `pactl list sources` to find available PipeWire/PulseAudio source names. |
+| `source <label>` | `source Output 1 · alsa_output.pci-...` | Set audio source for the active source slot. Use the label as shown in the UI. Source names are PipeWire node names (sinks are exposed as `<sink>.monitor`). |
 
 ### DSP Settings
 
