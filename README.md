@@ -297,7 +297,7 @@ See `BUILD.md` for Linux system dependencies (PipeWire, Wayland dev libs) and `W
 - **Multi-source audio**: render up to 4 simultaneous audio sources as overlapping spectrogram layers with per-source colormaps, contrast, saturation, and opacity
 - **Synchronized scrolling**: all sources share a common scroll position, synced to whichever source produced the most recent update
 - **Profile renaming**: `default` → `medium_quality`, `personal` → `high_quality` (now default), `singing-practice` → `singing_practice` (now a built-in multi-source profile with dual colormaps, 6 kHz range, and high contrast)
-- **Audio source switching**: fixed PipeWire capture stream management — each stream gets a unique application name with a generation counter to prevent zombie stream conflicts; `pactl move-source-output` used for reliable source switching
+- **Audio source switching**: fixed PipeWire capture stream management — each stream gets a unique application name with a generation counter to prevent zombie stream conflicts; retargeting writes `target.object`/`target.node` to the session manager's `default` metadata (equivalent to `pactl move-source-output`, no subprocess)
 - **GPU texture reset**: spectrogram textures are cleared on profile/source changes to prevent stale data flickering
 - **Shared background blending**: multi-source layers can share a common background color with alpha compositing
 - **Profile/DSP settings management**: save, load, delete custom profiles and DSP presets from the GUI with validation feedback

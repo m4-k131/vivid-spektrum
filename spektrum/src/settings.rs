@@ -29,12 +29,12 @@ impl DspSlider {
             DspSlider::HopSize => "Time step / scroll speed",
             DspSlider::LogBins => "Log frequency bins",
             DspSlider::FMin => "Freq min (Hz)",
-            DspSlider::FMax => "Freq max (Hz)",
-            DspSlider::DbFloor => "dB floor",
-            DspSlider::DbCeil => "dB ceil",
-            DspSlider::Smoothing => "Freq smoothing",
-            DspSlider::Gamma => "Amplitude gamma",
-            DspSlider::TemporalAlpha => "Temporal alpha",
+            DspSlider::FMax => "Maximum frequency (Hz)",
+            DspSlider::DbFloor => "Minimum magnitude (dB)",
+            DspSlider::DbCeil => "Maximum magnitude (dB)",
+            DspSlider::Smoothing => "Frequency-domain smoothing",
+            DspSlider::Gamma => "Amplitude power curve",
+            DspSlider::TemporalAlpha => "Temporal blend (new column weight)",
             DspSlider::PeakDecay => "Peak hold decay",
             DspSlider::CqtBins => "CQT bins / octave",
             DspSlider::FreqScaleExp => "Freq scale exp",
@@ -136,6 +136,34 @@ fn info_icon<'a>(tip: &'a str) -> Element<'a, SettingsMessage> {
     .into()
 }
 
+fn section_header<'a>(title: &'a str, tip: &'a str) -> Element<'a, SettingsMessage> {
+    row![
+        text(title).size(14).style(|_theme: &Theme| text::Style {
+            color: Some(iced::Color::from_rgb8(140, 160, 210)),
+            ..Default::default()
+        }),
+        Space::new().width(Length::Fill),
+        info_icon(tip),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn section_box<'a>(content: Element<'a, SettingsMessage>) -> Element<'a, SettingsMessage> {
+    container(content)
+        .padding(10)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(iced::Color::from_rgb8(28, 28, 34).into()),
+            border: iced::Border {
+                color: iced::Color::from_rgb8(50, 50, 60),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
 fn label_row<'a>(label: &'a str, tip: &'a str) -> Element<'a, SettingsMessage> {
     row![
         text(label).size(12),
@@ -160,12 +188,21 @@ pub enum SettingsMessage {
     SetContrast(f32),
     SetSaturation(f32),
     SetOpacity(f32),
+    SetAmplitudeGamma(f32),
     SetColormap(String),
+    SetColormapStops(String, Vec<(f32, f32, f32, f32)>),
+    SaveColormapStops(String, Vec<(f32, f32, f32, f32)>),
     SetProfile(String),
     SetDspSettings(String),
     SetOverlay(String),
     OverlayShift(i32),
     SetSource(String),
+    SetSourceFor(usize, String),
+    SetContrastFor(usize, f32),
+    SetSaturationFor(usize, f32),
+    SetOpacityFor(usize, f32),
+    SetAmplitudeGammaFor(usize, f32),
+    SetColormapFor(usize, String),
     AddSource,
     RemoveSource(usize),
     SelectSource(usize),
@@ -189,6 +226,18 @@ pub enum SettingsMessage {
     SetTransform(Transform),
     SetCentered(bool),
     SetSharedBg(bool),
+    SetAdditiveBlend(bool),
+}
+
+#[derive(Debug, Clone)]
+pub struct SourceSettings {
+    pub label: String,
+    pub selection: String,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub opacity: f32,
+    pub gamma: f32,
+    pub colormap: String,
 }
 
 pub struct SettingsState {
@@ -196,6 +245,7 @@ pub struct SettingsState {
     pub contrast: f32,
     pub saturation: f32,
     pub opacity: f32,
+    pub amplitude_gamma: f32,
     pub colormap: String,
     pub profile: String,
     pub dsp_settings: String,
@@ -203,7 +253,7 @@ pub struct SettingsState {
     pub semitone_shift: i32,
     pub source: String,
     pub active_source: usize,
-    pub source_labels: Vec<String>,
+    pub sources: Vec<SourceSettings>,
     pub width: f32,
     pub advanced: SpectrumConfig,
     pub history: f32,
@@ -211,6 +261,7 @@ pub struct SettingsState {
     pub library_name: String,
     pub colormap_stops: Vec<(f32, f32, f32, f32)>,
     pub shared_bg: bool,
+    pub additive_blend: bool,
     pub error_msg: Option<String>,
 }
 
@@ -227,19 +278,29 @@ impl SettingsState {
         spectrum: &SpectrumConfig,
         history: f32,
     ) -> Self {
+        let colormap_str: String = colormap.into();
         Self {
             open,
             contrast,
             saturation,
             opacity: 1.0,
-            colormap: colormap.into(),
+            amplitude_gamma: spectrum.amplitude_gamma,
+            colormap: colormap_str.clone(),
             profile: profile.into(),
             dsp_settings: dsp_settings.into(),
             overlay: overlay.into(),
             semitone_shift: 0,
             source: source.into(),
             active_source: 0,
-            source_labels: vec!["Source 1".to_string()],
+            sources: vec![SourceSettings {
+                label: "Source 1".to_string(),
+                selection: String::new(),
+                contrast,
+                saturation,
+                opacity: 1.0,
+                gamma: spectrum.amplitude_gamma,
+                colormap: colormap_str,
+            }],
             width: 280.0,
             advanced: spectrum.clone(),
             history,
@@ -247,6 +308,7 @@ impl SettingsState {
             library_name: String::new(),
             colormap_stops: Vec::new(),
             shared_bg: true,
+            additive_blend: false,
             error_msg: None,
         }
     }
@@ -261,6 +323,7 @@ impl SettingsState {
 
     pub fn from_spectrum(&mut self, spectrum: &SpectrumConfig, history: f32) {
         self.advanced = spectrum.clone();
+        self.amplitude_gamma = spectrum.amplitude_gamma;
         self.history = history;
     }
 
@@ -274,7 +337,7 @@ impl SettingsState {
             DspSlider::DbFloor => self.advanced.db_floor,
             DspSlider::DbCeil => self.advanced.db_ceil,
             DspSlider::Smoothing => self.advanced.freq_smoothing_sigma,
-            DspSlider::Gamma => self.advanced.amplitude_gamma,
+            DspSlider::Gamma => self.amplitude_gamma,
             DspSlider::TemporalAlpha => self.advanced.temporal_alpha,
             DspSlider::PeakDecay => self.advanced.peak_hold_decay,
             DspSlider::CqtBins => self.advanced.cqt_bins_per_octave as f32,
@@ -293,7 +356,10 @@ impl SettingsState {
             DspSlider::DbFloor => self.advanced.db_floor = v.min(self.advanced.db_ceil - 1.0),
             DspSlider::DbCeil => self.advanced.db_ceil = v.max(self.advanced.db_floor + 1.0),
             DspSlider::Smoothing => self.advanced.freq_smoothing_sigma = v.max(0.0),
-            DspSlider::Gamma => self.advanced.amplitude_gamma = v.max(0.0),
+            DspSlider::Gamma => {
+                self.advanced.amplitude_gamma = v.max(0.0);
+                self.amplitude_gamma = v.max(0.0);
+            }
             DspSlider::TemporalAlpha => self.advanced.temporal_alpha = v.clamp(0.0, 1.0),
             DspSlider::PeakDecay => self.advanced.peak_hold_decay = v.clamp(0.0, 0.999),
             DspSlider::CqtBins => self.advanced.cqt_bins_per_octave = v.round() as u32,
@@ -334,57 +400,20 @@ impl SettingsState {
             text("").into()
         };
 
-        let controls = column![
-            text("Right-click or press M to toggle this menu.").size(11),
-            if paused { text("Spectrogram paused — press Space to resume.").size(12) } else { text("") },
-            label_row("Profile", "A profile combines sources, colors, overlay, and DSP settings."),
-            row![
-                pick_list(profiles, Some(self.profile.clone()), SettingsMessage::SetProfile).width(Length::Fill),
-                button("…").on_press(SettingsMessage::OpenManager(LibraryManager::Profiles)),
-            ].spacing(6),
-            text("Sources · colors · overlay · DSP").size(11),
-            iced::widget::rule::horizontal(1),
-            text("Sources").size(14),
-            self.source_list_view(),
-            label_row("Colormap", "Color map used to map magnitude to color."),
-            row![
-                pick_list(colormaps, Some(self.colormap.clone()), SettingsMessage::SetColormap).width(Length::Fill),
-                button("…").on_press(SettingsMessage::OpenManager(LibraryManager::Colormaps)),
-            ].spacing(6),
-            row![
-                text(format!("Contrast {:.2}", self.contrast)).size(12),
-                Space::new().width(Length::Fill),
-                info_icon("GPU contrast. 1.0 is neutral, >1 increases, <1 decreases."),
-            ]
-            .align_y(Alignment::Center),
-            slider(0.0f32..=3.0f32, self.contrast, SettingsMessage::SetContrast).step(0.05_f32),
-            row![
-                text(format!("Saturation {:.2}", self.saturation)).size(12),
-                Space::new().width(Length::Fill),
-                info_icon("GPU saturation. 0 = grayscale, 1 = normal, >1 boosted."),
-            ]
-            .align_y(Alignment::Center),
-            slider(0.0f32..=3.0f32, self.saturation, SettingsMessage::SetSaturation).step(0.05_f32),
-            row![
-                text(format!("Opacity {:.2}", self.opacity)).size(12),
-                Space::new().width(Length::Fill),
-                info_icon("Layer opacity for alpha blending. 1.0 = fully opaque, 0.0 = invisible."),
-            ]
-            .align_y(Alignment::Center),
-            slider(0.0f32..=1.0f32, self.opacity, SettingsMessage::SetOpacity).step(0.05_f32),
-            label_row("Audio source", "PipeWire/PulseAudio capture source for this source slot."),
-            pick_list(sources, Some(self.source.clone()), SettingsMessage::SetSource)
-                .text_size(11)
-                .width(Length::Fill),
-            iced::widget::rule::horizontal(1),
-            text("Global").size(14),
+        let global_section = section_box(column![
+            section_header("Global", "Settings shared across all sources."),
             row![
                 text("Shared background").size(12),
                 Space::new().width(Length::Fill),
                 info_icon("Use the darkest colormap color as a shared background. Prevents over-darkening when stacking multiple sources."),
-            ]
-            .align_y(Alignment::Center),
+            ].align_y(Alignment::Center),
             toggler(self.shared_bg).on_toggle(SettingsMessage::SetSharedBg),
+            row![
+                text("Additive blend").size(12),
+                Space::new().width(Length::Fill),
+                info_icon("Additively combine source colors. Overlapping signals sum toward white instead of alpha-blending."),
+            ].align_y(Alignment::Center),
+            toggler(self.additive_blend).on_toggle(SettingsMessage::SetAdditiveBlend),
             label_row("Overlay", "Optional frequency-line overlays (e.g. A440, guitar tuning). + and - shift all lines by one semitone."),
             row![
                 pick_list(overlays, Some(self.overlay.clone()), SettingsMessage::SetOverlay).width(Length::Fill),
@@ -392,7 +421,10 @@ impl SettingsState {
                 button("-").on_press(SettingsMessage::OverlayShift(-1)),
             ].spacing(6),
             shift_text,
-            text("DSP").size(14),
+        ].spacing(6).into());
+
+        let dsp_section = section_box(column![
+            section_header("DSP", "Spectral analysis parameters shared by all sources."),
             label_row("DSP settings", "Reusable DSP slider presets. Applying one does not change profile colors, overlay, or audio source."),
             row![
                 pick_list(dsp_settings, Some(self.dsp_settings.clone()), SettingsMessage::SetDspSettings).width(Length::Fill),
@@ -412,8 +444,7 @@ impl SettingsState {
                     .on_toggle(SettingsMessage::SetCentered),
                 Space::new().width(Length::Fill),
                 info_icon("Center the FFT window. Adds latency but reduces frame-boundary artifacts."),
-            ]
-            .align_y(Alignment::Center),
+            ].align_y(Alignment::Center),
             self.slider_row(DspSlider::WindowSize),
             self.slider_row(DspSlider::HopSize),
             if self.advanced.transform == Transform::Stft {
@@ -426,7 +457,6 @@ impl SettingsState {
             self.slider_row(DspSlider::DbFloor),
             self.slider_row(DspSlider::DbCeil),
             self.slider_row(DspSlider::Smoothing),
-            self.slider_row(DspSlider::Gamma),
             self.slider_row(DspSlider::TemporalAlpha),
             self.slider_row(DspSlider::PeakDecay),
             if self.advanced.transform == Transform::Stft {
@@ -440,8 +470,21 @@ impl SettingsState {
                 text("").into()
             },
             self.slider_row(DspSlider::History),
+        ].spacing(6).into());
+
+        let controls = column![
+            text("Right-click or press M to toggle this menu.").size(11),
+            if paused { text("Spectrogram paused — press Space to resume.").size(12) } else { text("") },
+            label_row("Profile", "A profile combines sources, colors, overlay, and DSP settings."),
+            row![
+                pick_list(profiles, Some(self.profile.clone()), SettingsMessage::SetProfile).width(Length::Fill),
+                button("…").on_press(SettingsMessage::OpenManager(LibraryManager::Profiles)),
+            ].spacing(6),
+            self.source_list_view(colormaps, sources),
+            global_section,
+            dsp_section,
         ]
-        .spacing(8)
+        .spacing(12)
         .padding(12);
 
         let panel = column![header, scrollable(controls).height(Length::Fill)]
@@ -532,30 +575,71 @@ impl SettingsState {
             .into()
     }
 
-    fn source_list_view<'a>(&'a self) -> Element<'a, SettingsMessage> {
-        let mut list = column![].spacing(4);
-        for (i, label) in self.source_labels.iter().enumerate() {
+    fn source_list_view<'a>(&'a self, colormaps: &'a [String], sources: &'a [String]) -> Element<'a, SettingsMessage> {
+        let mut list = column![].spacing(8);
+        for (i, src) in self.sources.iter().enumerate() {
+            let label = &src.label;
             let is_active = i == self.active_source;
             let label_text: Element<'a, SettingsMessage> = if is_active {
-                text(format!("▶ {label}")).size(12).into()
+                text(format!("▶ {label}")).size(13).into()
             } else {
-                text(format!("  {label}")).size(12).into()
+                text(format!("  {label}")).size(13).into()
             };
             let select_btn = if is_active {
                 button(label_text)
             } else {
                 button(label_text).on_press(SettingsMessage::SelectSource(i))
             };
-            let remove_btn = if self.source_labels.len() > 1 {
+            let remove_btn = if self.sources.len() > 1 {
                 button("✕").on_press(SettingsMessage::RemoveSource(i))
             } else {
                 button("✕")
             };
-            list = list.push(
+            let cm = src.colormap.clone();
+            let contrast = src.contrast;
+            let saturation = src.saturation;
+            let opacity = src.opacity;
+            let gamma = src.gamma;
+            let audio_sel = src.selection.clone();
+            let source_block = column![
                 row![select_btn, Space::new().width(Length::Fill), remove_btn]
                     .spacing(6)
                     .align_y(Alignment::Center),
-            );
+                label_row("Audio source", "PipeWire/PulseAudio capture source for this source slot."),
+                pick_list(sources, Some(audio_sel), move |v| SettingsMessage::SetSourceFor(i, v))
+                    .text_size(11)
+                    .width(Length::Fill),
+                label_row("Colormap", "Color map used to map magnitude to color."),
+                row![
+                    pick_list(colormaps, Some(cm.clone()), move |v| SettingsMessage::SetColormapFor(i, v)).width(Length::Fill),
+                    button("…").on_press(SettingsMessage::OpenManager(LibraryManager::Colormaps)),
+                ].spacing(6),
+                row![
+                    text(format!("Contrast {:.2}", contrast)).size(12),
+                    Space::new().width(Length::Fill),
+                    info_icon("GPU contrast. 1.0 is neutral, >1 increases, <1 decreases."),
+                ].align_y(Alignment::Center),
+                slider(0.0f32..=3.0f32, contrast, move |v| SettingsMessage::SetContrastFor(i, v)).step(0.05_f32),
+                row![
+                    text(format!("Saturation {:.2}", saturation)).size(12),
+                    Space::new().width(Length::Fill),
+                    info_icon("GPU saturation. 0 = grayscale, 1 = normal, >1 boosted."),
+                ].align_y(Alignment::Center),
+                slider(0.0f32..=3.0f32, saturation, move |v| SettingsMessage::SetSaturationFor(i, v)).step(0.05_f32),
+                row![
+                    text(format!("Opacity {:.2}", opacity)).size(12),
+                    Space::new().width(Length::Fill),
+                    info_icon("Layer opacity for alpha blending. 1.0 = fully opaque, 0.0 = invisible."),
+                ].align_y(Alignment::Center),
+                slider(0.0f32..=1.0f32, opacity, move |v| SettingsMessage::SetOpacityFor(i, v)).step(0.05_f32),
+                row![
+                    text(format!("Amplitude gamma {:.2}", gamma)).size(12),
+                    Space::new().width(Length::Fill),
+                    info_icon("Per-source amplitude power curve. <1 brightens quiet parts, >1 darkens them."),
+                ].align_y(Alignment::Center),
+                slider(0.0f32..=2.0f32, gamma, move |v| SettingsMessage::SetAmplitudeGammaFor(i, v)).step(0.05_f32),
+            ].spacing(4);
+            list = list.push(section_box(source_block.into()));
         }
         list = list.push(
             row![button("+ Add source").on_press(SettingsMessage::AddSource)]

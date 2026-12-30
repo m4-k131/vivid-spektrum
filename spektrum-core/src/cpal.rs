@@ -1,7 +1,7 @@
 use crate::error::CoreError;
-use crate::ring::SampleRing;
+use crate::ring::SampleRingProducer;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 pub fn output_device_names() -> Vec<String> {
@@ -11,12 +11,13 @@ pub fn output_device_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn spawn_capture(target_device: Option<String>, ring: SampleRing) -> (thread::JoinHandle<()>, mpsc::Sender<String>) {
+pub fn spawn_capture(target_device: Option<String>, producer: SampleRingProducer) -> (thread::JoinHandle<()>, mpsc::Sender<String>) {
     let (target_tx, target_rx) = mpsc::channel();
+    let producer = Arc::new(Mutex::new(producer));
     let worker = thread::spawn(move || {
         let mut target = target_device;
         loop {
-            match run_capture(target.clone(), ring.clone(), &target_rx) {
+            match run_capture(target.clone(), producer.clone(), &target_rx) {
                 Ok(Some(next_target)) => target = Some(next_target),
                 Ok(None) => return,
                 Err(e) => {
@@ -29,9 +30,9 @@ pub fn spawn_capture(target_device: Option<String>, ring: SampleRing) -> (thread
     (worker, target_tx)
 }
 
-fn run_capture(target_device: Option<String>, ring: SampleRing, target_rx: &mpsc::Receiver<String>) -> Result<Option<String>, CoreError> {
+fn run_capture(target_device: Option<String>, producer: Arc<Mutex<SampleRingProducer>>, target_rx: &mpsc::Receiver<String>) -> Result<Option<String>, CoreError> {
     let host = cpal::default_host();
-    
+
     let device = if let Some(name) = target_device.filter(|name| name != "default output") {
         host.devices()
             .map_err(|e| CoreError::Audio(format!("failed to enumerate devices: {}", e)))?
@@ -72,7 +73,7 @@ fn run_capture(target_device: Option<String>, ring: SampleRing, target_rx: &mpsc
         .build_input_stream(
             &config.config(),
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                let _ = ring.push_interleaved(data, channels);
+                let _ = producer.lock().unwrap().push_interleaved(data, channels);
             },
             err_fn,
             None,
